@@ -1,4 +1,5 @@
 use rusqlite::{params, Connection};
+use base64::Engine;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{fs, path::{Path, PathBuf}};
@@ -8,7 +9,7 @@ use walkdir::WalkDir;
 #[serde(rename_all = "camelCase")]
 struct ScanResult { added: usize, updated: usize, unchanged: usize, errors: Vec<String> }
 #[derive(Serialize)]
-struct Photo { id: String, path: String, rating: i64, tags: String, collection_count: i64 }
+struct Photo { id: String, path: String, rating: i64, tags: String, collection_count: i64, collection_ids: Vec<i64> }
 
 fn app_dir() -> Result<PathBuf, String> {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
@@ -25,6 +26,21 @@ fn db() -> Result<Connection, String> {
       CREATE TABLE IF NOT EXISTS collections (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
       CREATE TABLE IF NOT EXISTS collection_photos (collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE, photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, PRIMARY KEY(collection_id,photo_id));")
       .map_err(|e| e.to_string())?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e|e.to_string())?;
+    if version < 2 {
+        let backup = app_dir()?.join("catalog-before-v2.sqlite");
+        if !backup.exists() {
+            let source=app_dir()?.join("catalog.sqlite");
+            fs::copy(source,backup).map_err(|e|e.to_string())?;
+        }
+        conn.execute_batch("BEGIN;
+          CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS photo_variants (photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, kind TEXT NOT NULL, file_path TEXT NOT NULL, PRIMARY KEY(photo_id,kind));
+          CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+          INSERT OR IGNORE INTO schema_migrations(version) VALUES(2);
+          PRAGMA user_version=2;
+          COMMIT;").map_err(|e|e.to_string())?;
+    }
     Ok(conn)
 }
 fn hash(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
@@ -67,8 +83,8 @@ use rusqlite::OptionalExtension;
 #[tauri::command]
 fn list_photos() -> Result<Vec<Photo>, String> {
     let conn=db()?;
-    let mut stmt=conn.prepare("SELECT p.id,p.path,p.rating,p.tags,COUNT(cp.collection_id) FROM photos p LEFT JOIN collection_photos cp ON cp.photo_id=p.id GROUP BY p.id ORDER BY p.path").map_err(|e|e.to_string())?;
-    let rows=stmt.query_map([],|r| Ok(Photo{id:r.get(0)?,path:r.get(1)?,rating:r.get(2)?,tags:r.get(3)?,collection_count:r.get(4)?})).map_err(|e|e.to_string())?;
+    let mut stmt=conn.prepare("SELECT p.id,p.path,p.rating,p.tags,COUNT(cp.collection_id), COALESCE(GROUP_CONCAT(cp.collection_id),'') FROM photos p LEFT JOIN collection_photos cp ON cp.photo_id=p.id GROUP BY p.id ORDER BY p.path").map_err(|e|e.to_string())?;
+    let rows=stmt.query_map([],|r| Ok(Photo{id:r.get(0)?,path:r.get(1)?,rating:r.get(2)?,tags:r.get(3)?,collection_count:r.get(4)?,collection_ids:{ let ids:String=r.get(5)?; ids.split(',').filter_map(|v|v.parse::<i64>().ok()).collect() }})).map_err(|e|e.to_string())?;
     let result=rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
     Ok(result)
 }
@@ -94,4 +110,20 @@ fn list_collections()->Result<Vec<(i64,String)>,String>{
 fn assign_collection(photo_id:String,collection_id:i64)->Result<(),String>{
     db()?.execute("INSERT OR IGNORE INTO collection_photos(collection_id,photo_id) VALUES(?1,?2)",params![collection_id,photo_id]).map_err(|e|e.to_string())?; Ok(())
 }
-pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![scan_folder,list_photos,update_photo,add_collection,list_collections,assign_collection]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
+#[tauri::command]
+fn photo_thumbnail(id: String) -> Result<String, String> {
+    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("Érvénytelen fotóazonosító".into()); }
+    let bytes = fs::read(app_dir()?.join("previews").join(format!("{}-thumb.jpg",id))).map_err(|e|e.to_string())?;
+    Ok(format!("data:image/jpeg;base64,{}",base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+#[tauri::command]
+fn get_setting(key: String) -> Result<Option<String>, String> {
+    db()?.query_row("SELECT value FROM settings WHERE key=?1",[key],|r|r.get(0)).optional().map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn set_setting(key: String, value: String) -> Result<(), String> {
+    if key != "source_folder" { return Err("Ismeretlen beállítás".into()); }
+    db()?.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map_err(|e|e.to_string())?;
+    Ok(())
+}
+pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![scan_folder,list_photos,update_photo,add_collection,list_collections,assign_collection,photo_thumbnail,get_setting,set_setting]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
