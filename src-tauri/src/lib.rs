@@ -1,0 +1,97 @@
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{fs, path::{Path, PathBuf}};
+use walkdir::WalkDir;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScanResult { added: usize, updated: usize, unchanged: usize, errors: Vec<String> }
+#[derive(Serialize)]
+struct Photo { id: String, path: String, rating: i64, tags: String, collection_count: i64 }
+
+fn app_dir() -> Result<PathBuf, String> {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .ok_or("Nem található alkalmazásadat-mappa")?;
+    let dir = base.join("AgentP");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+fn db() -> Result<Connection, String> {
+    let conn = Connection::open(app_dir()?.join("catalog.sqlite")).map_err(|e| e.to_string())?;
+    conn.execute_batch("PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, hash TEXT NOT NULL, rating INTEGER NOT NULL DEFAULT 0 CHECK(rating BETWEEN 0 AND 5), tags TEXT NOT NULL DEFAULT '');
+      CREATE TABLE IF NOT EXISTS collections (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+      CREATE TABLE IF NOT EXISTS collection_photos (collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE, photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, PRIMARY KEY(collection_id,photo_id));")
+      .map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+fn hash(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
+fn is_image(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).map(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp")).unwrap_or(false)
+}
+#[tauri::command]
+fn scan_folder(folder: String) -> Result<ScanResult, String> {
+    let root = PathBuf::from(folder);
+    if !root.is_dir() { return Err("Nem létező forrásmappa".into()); }
+    let conn = db()?;
+    let previews = app_dir()?.join("previews");
+    fs::create_dir_all(&previews).map_err(|e| e.to_string())?;
+    let mut result = ScanResult { added:0, updated:0, unchanged:0, errors:vec![] };
+    for entry in WalkDir::new(&root).follow_links(false).into_iter().filter_map(Result::ok).filter(|e| e.file_type().is_file() && is_image(e.path())) {
+        let path = entry.path();
+        let process = (|| -> Result<(), String> {
+            let bytes = fs::read(path).map_err(|e| e.to_string())?;
+            let digest = hash(&bytes);
+            let name = path.to_string_lossy().to_string();
+            let previous: Option<(String,String)> = conn.query_row("SELECT id,hash FROM photos WHERE path=?1", [&name], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e| e.to_string())?;
+            if previous.as_ref().is_some_and(|(_,h)| h == &digest) { result.unchanged+=1; return Ok(()); }
+            let id = previous.as_ref().map(|(id,_)| id.clone()).unwrap_or_else(|| hash(name.as_bytes()));
+            let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+            for (label, size) in [("thumb",400),("preview",1600),("large",2560)] {
+                let output = previews.join(format!("{}-{}.jpg",id,label));
+                let temp = output.with_extension("tmp");
+                img.thumbnail(size,size).to_rgb8().save_with_format(&temp,image::ImageFormat::Jpeg).map_err(|e| e.to_string())?;
+                fs::rename(&temp,&output).map_err(|e| e.to_string())?;
+            }
+            conn.execute("INSERT INTO photos(id,path,hash) VALUES(?1,?2,?3) ON CONFLICT(path) DO UPDATE SET hash=excluded.hash",params![id,name,digest]).map_err(|e| e.to_string())?;
+            if previous.is_some() {result.updated+=1;} else {result.added+=1;}
+            Ok(())
+        })();
+        if let Err(e) = process {result.errors.push(format!("{}: {}",path.display(),e));}
+    }
+    Ok(result)
+}
+use rusqlite::OptionalExtension;
+#[tauri::command]
+fn list_photos() -> Result<Vec<Photo>, String> {
+    let conn=db()?;
+    let mut stmt=conn.prepare("SELECT p.id,p.path,p.rating,p.tags,COUNT(cp.collection_id) FROM photos p LEFT JOIN collection_photos cp ON cp.photo_id=p.id GROUP BY p.id ORDER BY p.path").map_err(|e|e.to_string())?;
+    let rows=stmt.query_map([],|r| Ok(Photo{id:r.get(0)?,path:r.get(1)?,rating:r.get(2)?,tags:r.get(3)?,collection_count:r.get(4)?})).map_err(|e|e.to_string())?;
+    let result=rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+    Ok(result)
+}
+#[tauri::command]
+fn update_photo(id:String,rating:i64,tags:String)->Result<(),String>{
+    if !(0..=5).contains(&rating) {return Err("Az értékelés 0–5 lehet".into());}
+    db()?.execute("UPDATE photos SET rating=?1,tags=?2 WHERE id=?3",params![rating,tags,id]).map_err(|e|e.to_string())?;
+    Ok(())
+}
+#[tauri::command]
+fn add_collection(name:String)->Result<(),String>{
+    if name.trim().is_empty() {return Err("Hiányzó kollekciónév".into());}
+    db()?.execute("INSERT INTO collections(name) VALUES(?1)",[name.trim()]).map_err(|e|e.to_string())?; Ok(())
+}
+#[tauri::command]
+fn list_collections()->Result<Vec<(i64,String)>,String>{
+    let conn=db()?; let mut s=conn.prepare("SELECT id,name FROM collections ORDER BY name").map_err(|e|e.to_string())?;
+    let rows=s.query_map([],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|e.to_string())?;
+    let result=rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+    Ok(result)
+}
+#[tauri::command]
+fn assign_collection(photo_id:String,collection_id:i64)->Result<(),String>{
+    db()?.execute("INSERT OR IGNORE INTO collection_photos(collection_id,photo_id) VALUES(?1,?2)",params![collection_id,photo_id]).map_err(|e|e.to_string())?; Ok(())
+}
+pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![scan_folder,list_photos,update_photo,add_collection,list_collections,assign_collection]).run(tauri::generate_context!()).expect("Agent P startup failed"); }

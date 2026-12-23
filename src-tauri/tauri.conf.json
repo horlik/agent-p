@@ -1,0 +1,1 @@
+{"productName":"Agent P","version":"0.1.0","identifier":"hu.horlik.agentp","build":{"frontendDist":"../ui"},"app":{"windows":[{"title":"Agent P","width":1200,"height":800}],"withGlobalTauri":true,"security":{"csp":null}},"bundle":{"active":true,"targets":["nsis"],"icon":["icons/icon.ico"]}}
