@@ -8,9 +8,9 @@ use walkdir::WalkDir;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ScanResult { added: usize, updated: usize, unchanged: usize, errors: Vec<String> }
+struct ScanResult { added: usize, updated: usize, unchanged: usize, missing: usize, errors: Vec<String> }
 #[derive(Serialize)]
-struct Photo { id: String, path: String, flag_status: String, color_label: String, rating: i64, tags: String, collection_count: i64, collection_ids: Vec<i64> }
+struct Photo { missing: bool, id: String, path: String, flag_status: String, color_label: String, rating: i64, tags: String, collection_count: i64, collection_ids: Vec<i64> }
 
 fn app_dir() -> Result<PathBuf, String> {
     let dir = match std::env::var_os("SystemDrive") {
@@ -74,27 +74,112 @@ fn db() -> Result<Connection, String> {
           PRAGMA user_version=3;
           COMMIT;").map_err(|e|e.to_string())?;
     }
+    if version < 4 {
+        conn.execute_batch("BEGIN;
+          CREATE TABLE IF NOT EXISTS sources (path TEXT PRIMARY KEY, excluded TEXT NOT NULL DEFAULT '', min_px INTEGER NOT NULL DEFAULT 1000);
+          CREATE TABLE IF NOT EXISTS ignored (path TEXT PRIMARY KEY);
+          ALTER TABLE photos ADD COLUMN missing INTEGER NOT NULL DEFAULT 0;
+          INSERT OR IGNORE INTO schema_migrations(version) VALUES(4);
+          PRAGMA user_version=4;
+          COMMIT;").map_err(|e|e.to_string())?;
+    }
     Ok(conn)
 }
 fn hash(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
 fn is_image(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).map(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp")).unwrap_or(false)
 }
+fn err<E: std::fmt::Display>(e: E) -> String { e.to_string() }
+fn blocked(p: &Path) -> bool {
+    let low = |v: &Path| v.to_string_lossy().to_lowercase();
+    p.components().any(|c| matches!(low(c.as_os_str().as_ref()).as_str(), "appdata" | "$recycle.bin"))
+        || ["SystemRoot","ProgramFiles","ProgramFiles(x86)","ProgramData"].iter().filter_map(std::env::var_os)
+            .any(|v| Path::new(&low(p)).starts_with(low(Path::new(&v))))
+}
+fn check_root(folder: &str) -> Result<PathBuf, String> {
+    let root: PathBuf = Path::new(folder.trim()).components().collect();
+    if !root.is_absolute() || !root.is_dir() { return Err("Nem létező mappa (teljes útvonalat adj meg)".into()); }
+    if root.parent().is_none() || root.components().any(|c| c == std::path::Component::ParentDir) || blocked(&root) || root.starts_with(app_dir()?) {
+        return Err("Meghajtó gyökere, rendszermappa vagy az Agent P mappája nem vehető fel".into());
+    }
+    Ok(root)
+}
+fn images(root: &Path, excluded: &[String]) -> Result<Vec<PathBuf>, String> {
+    let data = app_dir()?;
+    Ok(WalkDir::new(root).follow_links(false).into_iter()
+        .filter_entry(|e| !blocked(e.path()) && !e.path().starts_with(&data))
+        .filter_map(Result::ok).filter(|e| e.file_type().is_file() && is_image(e.path())).map(|e| e.into_path())
+        .filter(|p| !p.parent().is_some_and(|d| excluded.iter().any(|x| d == Path::new(x) || (Path::new(x) != root && d.starts_with(x)))))
+        .collect())
+}
+fn big_enough(p: &Path, min: u32) -> bool { image::image_dimensions(p).map(|(w,h)| w.max(h) >= min).unwrap_or(true) }
 #[tauri::command(async)]
-fn scan_folder(folder: String) -> Result<ScanResult, String> {
-    let root = PathBuf::from(folder);
-    if !root.is_dir() { return Err("Nem létező forrásmappa".into()); }
+fn preview_folder(folder: String, min_px: u32) -> Result<Vec<(String, usize)>, String> {
+    let mut dirs = std::collections::BTreeMap::new();
+    for p in images(&check_root(&folder)?, &[])? {
+        if big_enough(&p, min_px) { if let Some(d) = p.parent() { *dirs.entry(d.to_string_lossy().to_string()).or_insert(0) += 1; } }
+    }
+    Ok(dirs.into_iter().collect())
+}
+#[tauri::command]
+fn add_source(folder: String, excluded: Vec<String>, min_px: u32) -> Result<(), String> {
+    let root = check_root(&folder)?.to_string_lossy().to_string();
+    db()?.execute("INSERT INTO sources(path,excluded,min_px) VALUES(?1,?2,?3) ON CONFLICT(path) DO UPDATE SET excluded=excluded.excluded,min_px=excluded.min_px", params![root, excluded.join("\n"), min_px]).map_err(err)?;
+    Ok(())
+}
+fn sources() -> Result<Vec<(String,String,u32)>, String> {
+    let conn = db()?;
+    let mut s = conn.prepare("SELECT path,excluded,min_px FROM sources ORDER BY path").map_err(err)?;
+    let rows = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
+    Ok(rows)
+}
+#[tauri::command]
+fn list_sources() -> Result<Vec<String>, String> { Ok(sources()?.into_iter().map(|s| s.0).collect()) }
+fn delete_photo(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM photos WHERE id=?1", [id]).map_err(err)?;
+    for k in ["thumb","preview","large"] { let _ = fs::remove_file(app_dir()?.join("previews").join(format!("{}-{}.jpg",id,k))); }
+    Ok(())
+}
+#[tauri::command(async)]
+fn remove_photos(ids: Vec<String>, ignore: bool) -> Result<(), String> {
+    let conn = db()?;
+    for id in ids {
+        if ignore { conn.execute("INSERT OR IGNORE INTO ignored(path) SELECT path FROM photos WHERE id=?1", [&id]).map_err(err)?; }
+        delete_photo(&conn, &id)?;
+    }
+    export_json()
+}
+#[tauri::command(async)]
+fn remove_source(folder: String) -> Result<(), String> {
+    let conn = db()?;
+    conn.execute("DELETE FROM sources WHERE path=?1", [&folder]).map_err(err)?;
+    let others = list_sources()?;
+    let gone = |p: &str| Path::new(p).starts_with(&folder) && !others.iter().any(|o| Path::new(p).starts_with(o));
+    for photo in list_photos()? { if gone(&photo.path) { delete_photo(&conn, &photo.id)?; } }
+    let ignored: Vec<String> = { let mut s = conn.prepare("SELECT path FROM ignored").map_err(err)?;
+        let v = s.query_map([], |r| r.get(0)).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?; v };
+    for p in ignored { if gone(&p) { conn.execute("DELETE FROM ignored WHERE path=?1", [p]).map_err(err)?; } }
+    export_json()
+}
+#[tauri::command(async)]
+fn sync_sources() -> Result<ScanResult, String> {
     let conn = db()?;
     let previews = app_dir()?.join("previews");
-    fs::create_dir_all(&previews).map_err(|e| e.to_string())?;
-    let mut result = ScanResult { added:0, updated:0, unchanged:0, errors:vec![] };
-    for entry in WalkDir::new(&root).follow_links(false).into_iter().filter_map(Result::ok).filter(|e| e.file_type().is_file() && is_image(e.path()) && !e.path().starts_with(&previews)) {
-        let path = entry.path();
-        let process = (|| -> Result<(), String> {
-            let bytes = fs::read(path).map_err(|e| e.to_string())?;
-            let digest = hash(&bytes);
-            let name = path.to_string_lossy().to_string();
-            let previous: Option<(String,String)> = conn.query_row("SELECT id,hash FROM photos WHERE path=?1", [&name], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&previews).map_err(err)?;
+    let mut result = ScanResult { added:0, updated:0, unchanged:0, missing:0, errors:vec![] };
+    for (folder, excluded, min_px) in sources()? {
+        let root = PathBuf::from(&folder);
+        if !root.is_dir() { result.errors.push(format!("Nem elérhető: {}", folder)); continue; }
+        let excluded: Vec<String> = excluded.lines().map(String::from).collect();
+        for path in images(&root, &excluded)? {
+            let path = path.as_path();
+            let process = (|| -> Result<(), String> {
+                let name = path.to_string_lossy().to_string();
+                if conn.query_row("SELECT 1 FROM ignored WHERE path=?1", [&name], |_| Ok(())).optional().map_err(err)?.is_some() { return Ok(()); }
+                let previous: Option<(String,String)> = conn.query_row("SELECT id,hash FROM photos WHERE path=?1", [&name], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
+                if previous.is_none() && !big_enough(path, min_px) { return Ok(()); }
+                let bytes = fs::read(path).map_err(err)?;
+                let digest = hash(&bytes);
             if previous.as_ref().is_some_and(|(id,h)| h == &digest && ["thumb","preview","large"].iter().all(|k| previews.join(format!("{}-{}.jpg",id,k)).is_file())) { result.unchanged+=1; return Ok(()); }
             let id = previous.as_ref().map(|(id,_)| id.clone()).unwrap_or_else(|| hash(name.as_bytes()));
             let mut decoder = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().map_err(|e| e.to_string())?.into_decoder().map_err(|e| e.to_string())?;
@@ -110,8 +195,14 @@ fn scan_folder(folder: String) -> Result<ScanResult, String> {
             conn.execute("INSERT INTO photos(id,path,hash) VALUES(?1,?2,?3) ON CONFLICT(path) DO UPDATE SET hash=excluded.hash",params![id,name,digest]).map_err(|e| e.to_string())?;
             if previous.is_some() {result.updated+=1;} else {result.added+=1;}
             Ok(())
-        })();
-        if let Err(e) = process {result.errors.push(format!("{}: {}",path.display(),e));}
+            })();
+            if let Err(e) = process { result.errors.push(format!("{}: {}", path.display(), e)); }
+        }
+    }
+    for photo in list_photos()? {
+        let gone = !Path::new(&photo.path).is_file();
+        if gone { result.missing += 1; }
+        conn.execute("UPDATE photos SET missing=?1 WHERE id=?2", params![gone, photo.id]).map_err(err)?;
     }
     export_json()?;
     Ok(result)
@@ -120,8 +211,8 @@ use rusqlite::OptionalExtension;
 #[tauri::command]
 fn list_photos() -> Result<Vec<Photo>, String> {
     let conn=db()?;
-    let mut stmt=conn.prepare("SELECT p.id,p.path,p.rating,p.tags,COUNT(cp.collection_id), COALESCE(GROUP_CONCAT(cp.collection_id),''),p.flag_status,p.color_label FROM photos p LEFT JOIN collection_photos cp ON cp.photo_id=p.id GROUP BY p.id ORDER BY p.path").map_err(|e|e.to_string())?;
-    let rows=stmt.query_map([],|r| Ok(Photo{flag_status:r.get(6)?,color_label:r.get(7)?,id:r.get(0)?,path:r.get(1)?,rating:r.get(2)?,tags:r.get(3)?,collection_count:r.get(4)?,collection_ids:{ let ids:String=r.get(5)?; ids.split(',').filter_map(|v|v.parse::<i64>().ok()).collect() }})).map_err(|e|e.to_string())?;
+    let mut stmt=conn.prepare("SELECT p.id,p.path,p.rating,p.tags,COUNT(cp.collection_id), COALESCE(GROUP_CONCAT(cp.collection_id),''),p.flag_status,p.color_label,p.missing FROM photos p LEFT JOIN collection_photos cp ON cp.photo_id=p.id GROUP BY p.id ORDER BY p.path").map_err(|e|e.to_string())?;
+    let rows=stmt.query_map([],|r| Ok(Photo{missing:r.get(8)?,flag_status:r.get(6)?,color_label:r.get(7)?,id:r.get(0)?,path:r.get(1)?,rating:r.get(2)?,tags:r.get(3)?,collection_count:r.get(4)?,collection_ids:{ let ids:String=r.get(5)?; ids.split(',').filter_map(|v|v.parse::<i64>().ok()).collect() }})).map_err(|e|e.to_string())?;
     let result=rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
     Ok(result)
 }
@@ -164,4 +255,4 @@ fn set_setting(key: String, value: String) -> Result<(), String> {
     db()?.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map_err(|e|e.to_string())?;
     Ok(())
 }
-pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![scan_folder,list_photos,update_photo,add_collection,list_collections,assign_collection,photo_thumbnail,get_setting,set_setting]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
+pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![preview_folder,add_source,list_sources,remove_source,remove_photos,sync_sources,list_photos,update_photo,add_collection,list_collections,assign_collection,photo_thumbnail,get_setting,set_setting]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
