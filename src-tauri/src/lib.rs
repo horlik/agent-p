@@ -13,12 +13,32 @@ struct ScanResult { added: usize, updated: usize, unchanged: usize, errors: Vec<
 struct Photo { id: String, path: String, flag_status: String, color_label: String, rating: i64, tags: String, collection_count: i64, collection_ids: Vec<i64> }
 
 fn app_dir() -> Result<PathBuf, String> {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .ok_or("Nem található alkalmazásadat-mappa")?;
-    let dir = base.join("AgentP");
+    let dir = match std::env::var_os("SystemDrive") {
+        Some(drive) => PathBuf::from(format!("{}\\AgentP", drive.to_string_lossy())),
+        None => PathBuf::from(std::env::var_os("HOME").ok_or("Nem található alkalmazásadat-mappa")?).join("AgentP"),
+    };
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Egyszeri átköltöztetés a régi helyről; a régi mappa megmarad
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let old = PathBuf::from(local).join("AgentP");
+        if !dir.join("catalog.sqlite").exists() && old.join("catalog.sqlite").exists() {
+            fs::create_dir_all(dir.join("previews")).map_err(|e| e.to_string())?;
+            if let Ok(entries) = fs::read_dir(old.join("previews")) {
+                for f in entries.flatten() { fs::copy(f.path(), dir.join("previews").join(f.file_name())).map_err(|e| e.to_string())?; }
+            }
+            // az adatbázis utoljára: megszakadás esetén a másolás újraindul
+            fs::copy(old.join("catalog.sqlite"), dir.join("catalog.sqlite")).map_err(|e| e.to_string())?;
+        }
+    }
     Ok(dir)
+}
+// Olvasható másolat; a mester az SQLite, ezt a program nem olvassa vissza
+fn export_json() -> Result<(), String> {
+    let data = serde_json::json!({ "photos": list_photos()?, "collections": list_collections()? });
+    let out = app_dir()?.join("catalog.json");
+    let temp = out.with_extension("json.tmp");
+    fs::write(&temp, serde_json::to_vec_pretty(&data).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    fs::rename(temp, out).map_err(|e| e.to_string())
 }
 fn db() -> Result<Connection, String> {
     let conn = Connection::open(app_dir()?.join("catalog.sqlite")).map_err(|e| e.to_string())?;
@@ -68,7 +88,7 @@ fn scan_folder(folder: String) -> Result<ScanResult, String> {
     let previews = app_dir()?.join("previews");
     fs::create_dir_all(&previews).map_err(|e| e.to_string())?;
     let mut result = ScanResult { added:0, updated:0, unchanged:0, errors:vec![] };
-    for entry in WalkDir::new(&root).follow_links(false).into_iter().filter_map(Result::ok).filter(|e| e.file_type().is_file() && is_image(e.path())) {
+    for entry in WalkDir::new(&root).follow_links(false).into_iter().filter_map(Result::ok).filter(|e| e.file_type().is_file() && is_image(e.path()) && !e.path().starts_with(&previews)) {
         let path = entry.path();
         let process = (|| -> Result<(), String> {
             let bytes = fs::read(path).map_err(|e| e.to_string())?;
@@ -93,6 +113,7 @@ fn scan_folder(folder: String) -> Result<ScanResult, String> {
         })();
         if let Err(e) = process {result.errors.push(format!("{}: {}",path.display(),e));}
     }
+    export_json()?;
     Ok(result)
 }
 use rusqlite::OptionalExtension;
@@ -108,12 +129,13 @@ fn list_photos() -> Result<Vec<Photo>, String> {
 fn update_photo(id:String,rating:i64,tags:String,flag_status:String,color_label:String)->Result<(),String>{
     if !(0..=5).contains(&rating) {return Err("Az értékelés 0–5 lehet".into());}
     db()?.execute("UPDATE photos SET rating=?1,tags=?2,flag_status=?3,color_label=?4 WHERE id=?5",params![rating,tags,flag_status,color_label,id]).map_err(|e|e.to_string())?;
+    export_json()?;
     Ok(())
 }
 #[tauri::command]
 fn add_collection(name:String)->Result<(),String>{
     if name.trim().is_empty() {return Err("Hiányzó kollekciónév".into());}
-    db()?.execute("INSERT INTO collections(name) VALUES(?1)",[name.trim()]).map_err(|e|e.to_string())?; Ok(())
+    db()?.execute("INSERT INTO collections(name) VALUES(?1)",[name.trim()]).map_err(|e|e.to_string())?; export_json()
 }
 #[tauri::command]
 fn list_collections()->Result<Vec<(i64,String)>,String>{
@@ -124,7 +146,7 @@ fn list_collections()->Result<Vec<(i64,String)>,String>{
 }
 #[tauri::command]
 fn assign_collection(photo_id:String,collection_id:i64)->Result<(),String>{
-    db()?.execute("INSERT OR IGNORE INTO collection_photos(collection_id,photo_id) VALUES(?1,?2)",params![collection_id,photo_id]).map_err(|e|e.to_string())?; Ok(())
+    db()?.execute("INSERT OR IGNORE INTO collection_photos(collection_id,photo_id) VALUES(?1,?2)",params![collection_id,photo_id]).map_err(|e|e.to_string())?; export_json()
 }
 #[tauri::command]
 fn photo_thumbnail(id: String, large: bool) -> Result<String, String> {
