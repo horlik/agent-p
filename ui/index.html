@@ -5,16 +5,18 @@ body{display:flex;flex-direction:column}.bar{display:flex;gap:8px;align-items:ce
 #app{flex:1;min-height:0;display:flex}aside{width:230px;flex:none;overflow:auto;background:var(--panel);padding:6px 8px;border-right:1px solid var(--line)}#right{width:250px;border:0;border-left:1px solid var(--line)}
 summary{font-weight:600;padding:7px 0;cursor:pointer}.item{display:flex;justify-content:space-between;width:100%;text-align:left;background:none;border:0;padding:3px 6px}.item.on{background:#444}.item small{color:#888}
 main{flex:1;min-width:0;display:flex;flex-direction:column}#grid{flex:1;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--size,180px),1fr));gap:8px;padding:10px;align-content:start;user-select:none}
-.cell{background:var(--panel);border:2px solid transparent;border-radius:4px;padding:6px;min-width:0}.cell img{width:100%;aspect-ratio:1;object-fit:contain;display:block}.cell.sel{border-color:#999;background:#383838}.cell.cur{border-color:#fff}.cell div{font-size:11px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.m{color:#e3bd58;min-height:15px}
+.cell{background:var(--panel);border:2px solid transparent;border-radius:4px;padding:6px;min-width:0}.cell img{width:100%;aspect-ratio:1;object-fit:contain;display:block}.cell:not([data-color]).sel{background:#383838}.cell div{font-size:11px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.m{color:#e3bd58;min-height:15px}
 #view{flex:1;min-height:0;display:flex}#view.bottom{flex-direction:column}#stage{flex:1;min-width:0;min-height:0;overflow:auto;display:flex;padding:10px}#big{margin:auto;max-width:100%;max-height:100%;object-fit:contain;cursor:zoom-in}#big.zoom{max-width:none;max-height:none;cursor:zoom-out}
 #strip{flex:none;display:flex;gap:6px;overflow:auto;padding:6px;background:var(--panel);width:160px;flex-direction:column}#strip .cell{flex:none}.bottom #strip{width:auto;height:150px;flex-direction:row}.bottom #strip .cell{width:125px}.bottom #strip img{aspect-ratio:3/2}
 .dot{display:inline-block;width:11px;height:11px;border:1px solid #777;border-radius:2px}.red{background:#d33}.yellow{background:#dc2}.green{background:#3a4}.blue{background:#38c}.purple{background:#83c}.row{display:flex;flex-wrap:wrap;gap:3px;margin:6px 0}#right input,#right select{width:100%;margin:4px 0}p{overflow-wrap:anywhere;color:#aaa}
+.cell[data-color]{background:color-mix(in srgb,var(--c) 28%,#232323);border-color:var(--c)}.cell[data-color=red]{--c:#d33}.cell[data-color=yellow]{--c:#dc2}.cell[data-color=green]{--c:#3a4}.cell[data-color=blue]{--c:#38c}.cell[data-color=purple]{--c:#83c}
+.cell.sel{outline:2px solid #bbb;filter:brightness(1.25)}.cell.cur{outline-color:#fff}.cell{outline-offset:-4px}#flags button{flex:1;font-size:17px}#incols{margin:8px 0;padding-left:18px}
 </style></head><body>
-<div class="bar"><button id="toggle">Forrásmappa</button><button id="bGrid" class="on" title="G">▦ Rács</button><button id="bView" title="E vagy Enter">▣ Nagy kép</button><button id="bStrip">Filmszalag: alul</button><input id="size" type="range" min="110" max="360" value="180" aria-label="Bélyegkép mérete"><span class="sp"></span><input id="search" type="search" placeholder="Keresés név vagy kulcsszó szerint"><button id="bLeft">◧</button><button id="bRight">◨</button></div>
+<div class="bar"><button id="toggle">Forrásmappa</button><button id="bGrid" class="on" title="G">▦ Rács</button><button id="bView" title="E vagy Enter">▣ Nagy kép</button><button id="bStrip" hidden>Filmszalag: alul</button><input id="size" type="range" min="110" max="360" value="180" aria-label="Bélyegkép mérete"><span class="sp"></span><button id="reset">Szűrők törlése</button><input id="search" type="search" placeholder="Keresés név vagy kulcsszó szerint"><button id="bLeft">◧</button><button id="bRight">◨</button></div>
 <div class="bar" id="imp" hidden><input id="folder" placeholder="C:\Kepek" style="flex:1"><button id="scan">Beolvasás</button></div>
 <div id="app"><aside id="left"><details open><summary>Könyvtár</summary><div id="cols"></div><div class="row"><input id="newName" placeholder="Új kollekció" style="width:165px"><button id="create">＋</button></div></details><details open><summary>Mappák</summary><div id="dirs"></div></details><details open><summary>Értékelés</summary><div id="fr"></div></details><details open><summary>Flag</summary><div id="ff"></div></details><details open><summary>Színcímke</summary><div id="fc"></div></details></aside>
 <main><div id="grid"></div><div id="view" class="bottom" hidden><div id="stage"><img id="big" alt=""></div><div id="strip"></div></div></main>
-<aside id="right"><b id="title"></b><div class="row" id="stars"></div><div class="row" id="flags"></div><div class="row" id="colors"></div><input id="tags"><select id="assign"></select><p id="info"></p></aside></div>
+<aside id="right"><b id="title"></b><div class="row" id="stars"></div><div class="row" id="flags"></div><div class="row" id="colors"></div><input id="tags"><select id="assign"></select><div id="inhead"><b>Kollekciókban</b></div><ul id="incols"></ul><p id="info"></p></aside></div>
 <div class="bar"><span id="count"></span><span class="sp"></span><span id="message" role="status"></span></div>
 <script>
 const {invoke}=window.__TAURI__.core,$=id=>document.getElementById(id);
@@ -33,7 +35,7 @@ $('dirs').replaceChildren(...[...all].sort().map(d=>{const a=d.split(/[\\/]/),b=
 $('fr').replaceChildren(...[0,1,2,3,4,5].map(n=>row(n?'★'.repeat(n):'Nincs','r',n)));
 $('ff').replaceChildren(...Object.entries(FLAGS).map(([k,v])=>row(v,'flag',k)));$('fc').replaceChildren(...Object.entries(COLORS).map(([k,v])=>row(v,'color',k,k)))}
 function cell(p){const c=el('div','cell'),i=el('img'),m=el('div','m');c.dataset.id=i.dataset.id=p.id;i.alt=nameOf(p);load.observe(i);
-m.append('★'.repeat(p.rating)+(p.flag_status==='picked'?' ⚑':p.flag_status==='rejected'?' ×':'')+' ');if(p.color_label!=='none')m.append(el('span','dot '+p.color_label));
+m.append('★'.repeat(p.rating)+(p.flag_status==='picked'?' ⚑':p.flag_status==='rejected'?' ×':'')+' ');if(p.color_label!=='none'){c.dataset.color=p.color_label;c.title='Színcímke: '+COLORS[p.color_label]}
 c.append(i,el('div','',nameOf(p)),m);c.onclick=e=>pick(p,e);c.ondblclick=()=>mode(true);return c}
 function render(){const q=$('search').value.toLocaleLowerCase('hu');shown=photos.filter(p=>(nameOf(p)+' '+p.tags).toLocaleLowerCase('hu').includes(q)&&Object.keys(f).every(k=>f[k]===null||match[k](p,f[k])));
 for(const id of sel)if(!shown.some(p=>p.id===id))sel.delete(id);if(!shown.includes(cur)){cur=shown[0]||null;if(cur)sel.add(cur.id)}
@@ -45,17 +47,18 @@ $('big').hidden=!cur;panel()}
 function panel(){const p=cur,many=sel.size>1;$('right').style.visibility=p?'visible':'hidden';if(!p)return;
 $('title').textContent=many?sel.size+' kép kijelölve':nameOf(p);
 $('stars').replaceChildren(...[1,2,3,4,5].map(n=>btn('★',()=>apply({rating:!many&&p.rating===n?0:n}),n<=p.rating?'on':'')));
-$('flags').replaceChildren(...Object.entries(FLAGS).map(([k,v])=>btn(v,()=>apply({flag_status:k}),p.flag_status===k?'on':'')));
+$('flags').replaceChildren(...Object.entries(FLAGS).map(([k,v])=>{const b=btn({none:'○',picked:'⚑',rejected:'×'}[k],()=>apply({flag_status:k}),p.flag_status===k?'on':'');b.title=v.replace(/^[⚑×] /,'');b.setAttribute('aria-label',b.title);return b}));
 $('colors').replaceChildren(...Object.entries(COLORS).map(([k,v])=>{const b=btn('',()=>apply({color_label:k}),p.color_label===k?'on':'');b.title=v;b.append(el('span','dot '+k));return b}));
 $('tags').value=many?'':p.tags;$('tags').placeholder=many?'Kulcsszó hozzáadása mindhez':'Kulcsszavak, vesszővel';
 $('assign').replaceChildren(new Option('Kollekcióba…',''),...cols.map(c=>new Option(c[1],c[0])));
-$('info').textContent=many?'':[p.path,...cols.filter(c=>p.collection_ids.includes(c[0])).map(c=>c[1])].join(' • ')}
+$('info').textContent=many?'':p.path;
+const mine=many?[]:cols.filter(c=>p.collection_ids.includes(c[0]));$('inhead').hidden=many;$('incols').replaceChildren(...mine.map(c=>el('li','',c[1])));if(!many&&!mine.length)$('incols').append(el('li','','Egyikben sem'))}
 function pick(p,e){if(e.shiftKey&&anchor){const a=shown.findIndex(x=>x.id===anchor),b=shown.indexOf(p);if(a>=0){sel.clear();shown.slice(Math.min(a,b),Math.max(a,b)+1).forEach(x=>sel.add(x.id))}}
 else{if(e.ctrlKey||e.metaKey){sel.has(p.id)&&sel.size>1?sel.delete(p.id):sel.add(p.id)}else{sel.clear();sel.add(p.id)}anchor=p.id}
 cur=sel.has(p.id)?p:shown.find(x=>sel.has(x.id));show()}
 const selected=()=>shown.filter(p=>sel.has(p.id));
 async function apply(change){const list=selected();try{for(const p of list){const n={...p,...(typeof change==='function'?change(p):change)};await invoke('update_photo',{id:n.id,rating:n.rating,tags:n.tags,flagStatus:n.flag_status,colorLabel:n.color_label});Object.assign(p,n)}say(list.length>1?list.length+' kép módosítva':'')}catch(e){say(String(e))}render()}
-function mode(v){view=v;$('grid').hidden=v;$('view').hidden=!v;$('bGrid').classList.toggle('on',!v);$('bView').classList.toggle('on',v);render()}
+function mode(v){view=v;$('grid').hidden=v;$('view').hidden=!v;$('bGrid').classList.toggle('on',!v);$('bView').classList.toggle('on',v);$('size').hidden=v;$('bStrip').hidden=!v;render()}
 async function refresh(){try{[photos,cols]=await Promise.all([invoke('list_photos'),invoke('list_collections')]);cur=photos.find(p=>p.id===cur?.id)||null;render()}catch(e){say(String(e))}}
 document.addEventListener('keydown',e=>{if(['INPUT','SELECT'].includes(e.target.tagName))return;const k=e.key.toLowerCase();
 if((e.ctrlKey||e.metaKey)&&k==='a'){e.preventDefault();shown.forEach(p=>sel.add(p.id));return show()}if(e.ctrlKey||e.metaKey||!cur)return;
@@ -64,7 +67,7 @@ else if(k==='g'||k==='escape')mode(false);else if(k==='e'||k==='enter'){e.preven
 else if(k.startsWith('arrow')){e.preventDefault();const n=view?1:getComputedStyle($('grid')).gridTemplateColumns.split(' ').length;const p=shown[shown.indexOf(cur)+{arrowleft:-1,arrowright:1,arrowup:-n,arrowdown:n}[k]];if(p)pick(p,e)}});
 $('bGrid').onclick=()=>mode(false);$('bView').onclick=()=>mode(true);$('bStrip').onclick=()=>{const b=$('view').classList.toggle('bottom');$('bStrip').textContent='Filmszalag: '+(b?'alul':'jobbra')};
 $('bLeft').onclick=()=>$('left').hidden=!$('left').hidden;$('bRight').onclick=()=>$('right').hidden=!$('right').hidden;$('size').oninput=e=>$('grid').style.setProperty('--size',e.target.value+'px');
-$('search').oninput=render;$('big').onclick=()=>$('big').classList.toggle('zoom');$('toggle').onclick=()=>$('imp').hidden=!$('imp').hidden;
+$('search').oninput=render;$('reset').onclick=()=>{for(const k in f)f[k]=null;$('search').value='';sel.clear();if(cur)sel.add(cur.id);anchor=cur?.id;render()};$('big').onclick=()=>$('big').classList.toggle('zoom');$('toggle').onclick=()=>$('imp').hidden=!$('imp').hidden;
 $('tags').onchange=e=>{const v=e.target.value.trim();if(sel.size>1){if(v)apply(p=>({tags:[...new Set([...p.tags.split(',').map(t=>t.trim()).filter(Boolean),v])].join(', ')}))}else apply({tags:v})};
 $('assign').onchange=async e=>{const id=+e.target.value;if(!id)return;try{for(const p of selected())await invoke('assign_collection',{photoId:p.id,collectionId:id});say('Hozzáadva a kollekcióhoz')}catch(err){say(String(err))}refresh()};
 $('create').onclick=async()=>{try{await invoke('add_collection',{name:$('newName').value});$('newName').value='';refresh()}catch(e){say(String(e))}};
