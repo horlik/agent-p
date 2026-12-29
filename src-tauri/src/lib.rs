@@ -10,7 +10,7 @@ use walkdir::WalkDir;
 #[serde(rename_all = "camelCase")]
 struct ScanResult { added: usize, updated: usize, unchanged: usize, missing: usize, errors: Vec<String> }
 #[derive(Serialize)]
-struct Photo { missing: bool, id: String, path: String, flag_status: String, color_label: String, rating: i64, tags: String, collection_count: i64, collection_ids: Vec<i64> }
+struct Photo { title: String, missing: bool, id: String, path: String, flag_status: String, color_label: String, rating: i64, tags: String, collection_count: i64, collection_ids: Vec<i64> }
 
 fn app_dir() -> Result<PathBuf, String> {
     let dir = match std::env::var_os("SystemDrive") {
@@ -81,6 +81,13 @@ fn db() -> Result<Connection, String> {
           ALTER TABLE photos ADD COLUMN missing INTEGER NOT NULL DEFAULT 0;
           INSERT OR IGNORE INTO schema_migrations(version) VALUES(4);
           PRAGMA user_version=4;
+          COMMIT;").map_err(|e|e.to_string())?;
+    }
+    if version < 5 {
+        conn.execute_batch("BEGIN;
+          ALTER TABLE photos ADD COLUMN title TEXT NOT NULL DEFAULT '';
+          INSERT OR IGNORE INTO schema_migrations(version) VALUES(5);
+          PRAGMA user_version=5;
           COMMIT;").map_err(|e|e.to_string())?;
     }
     Ok(conn)
@@ -233,12 +240,34 @@ fn maintenance() -> Result<String, String> {
     export_json()?;
     Ok(format!("Kész: {} gazdátlan nézőkép törölve, az adatbázis tömörítve", removed))
 }
+#[tauri::command]
+fn set_title(id: String, title: String) -> Result<(), String> {
+    db()?.execute("UPDATE photos SET title=?1 WHERE id=?2", params![title.trim(), id]).map_err(err)?;
+    export_json()
+}
+#[tauri::command(async)]
+fn photo_exif(id: String) -> Result<Vec<(String, String)>, String> {
+    use exif::{In, Tag};
+    let path: String = db()?.query_row("SELECT path FROM photos WHERE id=?1", [id], |r| r.get(0)).map_err(err)?;
+    let mut out = vec![];
+    if let Ok((w, h)) = image::image_dimensions(&path) { out.push(("Méret".to_string(), format!("{} × {}", w, h))); }
+    let file = fs::File::open(&path).map_err(err)?;
+    out.push(("Fájlméret".to_string(), format!("{:.1} MB", file.metadata().map_err(err)?.len() as f64 / 1_048_576.0)));
+    if let Ok(data) = exif::Reader::new().read_from_container(&mut std::io::BufReader::new(file)) {
+        for (label, tag) in [("Készült", Tag::DateTimeOriginal), ("Gép", Tag::Model), ("Objektív", Tag::LensModel), ("Záridő", Tag::ExposureTime), ("Rekesz", Tag::FNumber), ("ISO", Tag::PhotographicSensitivity), ("Gyújtótáv", Tag::FocalLength), ("Expozíció-korr.", Tag::ExposureBiasValue)] {
+            if let Some(f) = data.get_field(tag, In::PRIMARY) {
+                out.push((label.to_string(), f.display_value().with_unit(&data).to_string().trim_matches('"').to_string()));
+            }
+        }
+    }
+    Ok(out)
+}
 use rusqlite::OptionalExtension;
 #[tauri::command]
 fn list_photos() -> Result<Vec<Photo>, String> {
     let conn=db()?;
-    let mut stmt=conn.prepare("SELECT p.id,p.path,p.rating,p.tags,COUNT(cp.collection_id), COALESCE(GROUP_CONCAT(cp.collection_id),''),p.flag_status,p.color_label,p.missing FROM photos p LEFT JOIN collection_photos cp ON cp.photo_id=p.id GROUP BY p.id ORDER BY p.path").map_err(|e|e.to_string())?;
-    let rows=stmt.query_map([],|r| Ok(Photo{missing:r.get(8)?,flag_status:r.get(6)?,color_label:r.get(7)?,id:r.get(0)?,path:r.get(1)?,rating:r.get(2)?,tags:r.get(3)?,collection_count:r.get(4)?,collection_ids:{ let ids:String=r.get(5)?; ids.split(',').filter_map(|v|v.parse::<i64>().ok()).collect() }})).map_err(|e|e.to_string())?;
+    let mut stmt=conn.prepare("SELECT p.id,p.path,p.rating,p.tags,COUNT(cp.collection_id), COALESCE(GROUP_CONCAT(cp.collection_id),''),p.flag_status,p.color_label,p.missing,p.title FROM photos p LEFT JOIN collection_photos cp ON cp.photo_id=p.id GROUP BY p.id ORDER BY p.path").map_err(|e|e.to_string())?;
+    let rows=stmt.query_map([],|r| Ok(Photo{title:r.get(9)?,missing:r.get(8)?,flag_status:r.get(6)?,color_label:r.get(7)?,id:r.get(0)?,path:r.get(1)?,rating:r.get(2)?,tags:r.get(3)?,collection_count:r.get(4)?,collection_ids:{ let ids:String=r.get(5)?; ids.split(',').filter_map(|v|v.parse::<i64>().ok()).collect() }})).map_err(|e|e.to_string())?;
     let result=rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
     Ok(result)
 }
@@ -281,4 +310,4 @@ fn set_setting(key: String, value: String) -> Result<(), String> {
     db()?.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map_err(|e|e.to_string())?;
     Ok(())
 }
-pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![maintenance,delete_collection,unassign_collection,preview_folder,add_source,list_sources,remove_source,remove_photos,sync_sources,list_photos,update_photo,add_collection,list_collections,assign_collection,photo_thumbnail,get_setting,set_setting]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
+pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![set_title,photo_exif,maintenance,delete_collection,unassign_collection,preview_folder,add_source,list_sources,remove_source,remove_photos,sync_sources,list_photos,update_photo,add_collection,list_collections,assign_collection,photo_thumbnail,get_setting,set_setting]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
