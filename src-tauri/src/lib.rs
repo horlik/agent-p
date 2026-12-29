@@ -207,6 +207,32 @@ fn sync_sources() -> Result<ScanResult, String> {
     export_json()?;
     Ok(result)
 }
+#[tauri::command]
+fn delete_collection(collection_id: i64) -> Result<(), String> {
+    let conn = db()?;
+    conn.execute("DELETE FROM collection_photos WHERE collection_id=?1", [collection_id]).map_err(err)?;
+    conn.execute("DELETE FROM collections WHERE id=?1", [collection_id]).map_err(err)?;
+    export_json()
+}
+#[tauri::command(async)]
+fn unassign_collection(photo_ids: Vec<String>, collection_id: i64) -> Result<(), String> {
+    let conn = db()?;
+    for id in photo_ids { conn.execute("DELETE FROM collection_photos WHERE collection_id=?1 AND photo_id=?2", params![collection_id, id]).map_err(err)?; }
+    export_json()
+}
+#[tauri::command(async)]
+fn maintenance() -> Result<String, String> {
+    let conn = db()?;
+    let ids: std::collections::HashSet<String> = list_photos()?.into_iter().map(|p| p.id).collect();
+    let mut removed = 0;
+    for f in fs::read_dir(app_dir()?.join("previews")).map_err(err)?.flatten() {
+        let name = f.file_name().to_string_lossy().to_string();
+        if f.path().is_file() && !name.rsplit_once('-').is_some_and(|(id,_)| ids.contains(id)) { fs::remove_file(f.path()).map_err(err)?; removed += 1; }
+    }
+    conn.execute_batch("VACUUM").map_err(err)?;
+    export_json()?;
+    Ok(format!("Kész: {} gazdátlan nézőkép törölve, az adatbázis tömörítve", removed))
+}
 use rusqlite::OptionalExtension;
 #[tauri::command]
 fn list_photos() -> Result<Vec<Photo>, String> {
@@ -255,4 +281,4 @@ fn set_setting(key: String, value: String) -> Result<(), String> {
     db()?.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map_err(|e|e.to_string())?;
     Ok(())
 }
-pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![preview_folder,add_source,list_sources,remove_source,remove_photos,sync_sources,list_photos,update_photo,add_collection,list_collections,assign_collection,photo_thumbnail,get_setting,set_setting]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
+pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![maintenance,delete_collection,unassign_collection,preview_folder,add_source,list_sources,remove_source,remove_photos,sync_sources,list_photos,update_photo,add_collection,list_collections,assign_collection,photo_thumbnail,get_setting,set_setting]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
