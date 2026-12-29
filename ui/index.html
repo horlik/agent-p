@@ -36,7 +36,7 @@ const load=new IntersectionObserver(es=>es.forEach(e=>{if(!e.isIntersecting)retu
 const match={col:(p,v)=>p.collection_ids.includes(v),dir:(p,v)=>{const d=dirOf(p);return d===v||d.startsWith(v+'\\')||d.startsWith(v+'/')},r:(p,v)=>p.rating===v,flag:(p,v)=>p.flag_status===v,color:(p,v)=>p.color_label===v,miss:(p,v)=>p.missing===v};
 function row(label,key,val,dot){const n=val===null?photos.length:photos.filter(p=>match[key](p,val)).length;const b=btn('',()=>{f[key]=f[key]===val?null:val;render()},'item'+(f[key]===val?' on':''));const s=el('span');if(dot)s.append(el('span','dot '+dot),' ');s.append(label);b.append(s,el('small','',n));return b}
 function side(){$('cols').replaceChildren(row('Összes fotó','col',null),...(photos.some(p=>p.missing)?[row('⚠ Hiányzó fájlok','miss',true)]:[]),...cols.map(c=>{const w=el('div'),x=btn('×',()=>dropCol(c));w.style.display='flex';x.title=x.ariaLabel='Kollekció törlése: '+c[1];
-w.dataset.col=c[0];return w}));
+w.dataset.col=c[0];w.append(row(c[1],'col',c[0]),x);return w}));
 const dirs=[...new Set(photos.map(dirOf))].sort();let root=(dirs[0]||'').split(/[\\/]/);for(const d of dirs){const a=d.split(/[\\/]/);let i=0;while(i<root.length&&root[i]===a[i])i++;root=root.slice(0,i)}
 const all=new Set();for(const d of dirs){const a=d.split(/[\\/]/),s=d.includes('\\')?'\\':'/';for(let i=Math.max(root.length,1);i<=a.length;i++)all.add(a.slice(0,i).join(s))}
 $('dirs').replaceChildren(...[...all].sort().map(d=>{const a=d.split(/[\\/]/),b=row(a.at(-1),'dir',d);b.style.paddingLeft=6+12*(a.length-Math.max(root.length,1))+'px';return b}));
@@ -104,8 +104,8 @@ $('sync').onclick=()=>run('Szinkron folyamatban…',sync);
 $('look').onclick=()=>run('Mappa átnézése…',async()=>{const folder=$('folder').value,minPx=Math.max(0,parseInt($('min').value)||0),dirs=await invoke('preview_folder',{folder,minPx});
 const boxes=dirs.map(([d,n])=>{const l=el('label'),c=el('input');c.type='checkbox';c.checked=true;c.dataset.d=d;l.append(c,` ${d} (${n})`);return[l,c]});
 const root=folder.trim().replace(/[\\/]+$/,'');for(const[,c]of boxes)c.onchange=()=>{if(c.dataset.d.toLowerCase()===root.toLowerCase())return;for(const[,x]of boxes)if(under(x.dataset.d,c.dataset.d)){x.checked=c.checked;x.disabled=!c.checked}};
-const add=btn('Felvétel és szinkron',()=>run('Szinkron folyamatban…',async()=>{await invoke('add_source',{folder,excluded:boxes.filter(b=>!b[1].checked).map(b=>b[1].dataset.d),minPx});$('found').replaceChildren();await sources();await sync()}));
-$('found').replaceChildren(el('b','',`${dirs.reduce((a,d)=>a+d[1],0)} kép ${dirs.length} mappában`),...boxes.map(b=>b[0]),add);say('')});
+const add=btn('Felvétel és szinkron',()=>run('Szinkron folyamatban…',async()=>{await invoke('add_source',{folder,excluded:boxes.filter(b=>!b[1].checked).map(b=>b[1].dataset.d),minPx});$('found').replaceChildren();await sources();await sync();$('imp').close()}));
+$('found').replaceChildren(el('b','',`${dirs.reduce((a,d)=>a+d[1],0)} kép ${dirs.length} mappában`),add,...boxes.map(b=>b[0]));add.scrollIntoView({block:'center'});say('')});
 $('remove').onclick=async()=>{const l=selected();if(!l.length)return;if(await ask(`${l.length} kép eltávolítása a katalógusból (${marked(l)} jelölt). Az eredeti fájlok megmaradnak.`))run('Eltávolítás…',async()=>{for(const ignore of[true,false]){const ids=l.filter(p=>p.missing!==ignore).map(p=>p.id);if(ids.length)await invoke('remove_photos',{ids,ignore})}sel.clear();await refresh();say('Eltávolítva')})};
 sources().catch(e=>say(String(e)));refresh();
 </script></body></html>
