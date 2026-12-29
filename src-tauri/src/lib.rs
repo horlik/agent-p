@@ -10,7 +10,7 @@ use walkdir::WalkDir;
 #[serde(rename_all = "camelCase")]
 struct ScanResult { added: usize, updated: usize, unchanged: usize, missing: usize, errors: Vec<String> }
 #[derive(Serialize)]
-struct Photo { title: String, missing: bool, id: String, path: String, flag_status: String, color_label: String, rating: i64, tags: String, collection_count: i64, collection_ids: Vec<i64> }
+struct Photo { taken: String, title: String, missing: bool, id: String, path: String, flag_status: String, color_label: String, rating: i64, tags: String, collection_count: i64, collection_ids: Vec<i64> }
 
 fn app_dir() -> Result<PathBuf, String> {
     let dir = match std::env::var_os("SystemDrive") {
@@ -88,6 +88,13 @@ fn db() -> Result<Connection, String> {
           ALTER TABLE photos ADD COLUMN title TEXT NOT NULL DEFAULT '';
           INSERT OR IGNORE INTO schema_migrations(version) VALUES(5);
           PRAGMA user_version=5;
+          COMMIT;").map_err(|e|e.to_string())?;
+    }
+    if version < 6 {
+        conn.execute_batch("BEGIN;
+          ALTER TABLE photos ADD COLUMN taken TEXT;
+          INSERT OR IGNORE INTO schema_migrations(version) VALUES(6);
+          PRAGMA user_version=6;
           COMMIT;").map_err(|e|e.to_string())?;
     }
     Ok(conn)
@@ -210,6 +217,8 @@ fn sync_sources() -> Result<ScanResult, String> {
         let gone = !Path::new(&photo.path).is_file();
         if gone { result.missing += 1; }
         conn.execute("UPDATE photos SET missing=?1 WHERE id=?2", params![gone, photo.id]).map_err(err)?;
+        let unread = conn.query_row("SELECT taken IS NULL FROM photos WHERE id=?1", [&photo.id], |r| r.get::<_, bool>(0)).map_err(err)?;
+        if unread && !gone { conn.execute("UPDATE photos SET taken=?1 WHERE id=?2", params![taken_of(&photo.path), photo.id]).map_err(err)?; }
     }
     export_json()?;
     Ok(result)
@@ -262,12 +271,30 @@ fn photo_exif(id: String) -> Result<Vec<(String, String)>, String> {
     }
     Ok(out)
 }
+fn taken_of(path: &str) -> String {
+    fs::File::open(path).ok()
+        .and_then(|f| exif::Reader::new().read_from_container(&mut std::io::BufReader::new(f)).ok())
+        .and_then(|d| d.get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY).map(|f| f.display_value().to_string()))
+        .unwrap_or_default()
+}
+#[tauri::command]
+fn reveal_photo(id: String) -> Result<(), String> {
+    let path: String = db()?.query_row("SELECT path FROM photos WHERE id=?1", [id], |r| r.get(0)).map_err(err)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path)).spawn().map_err(err)?;
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
+}
 use rusqlite::OptionalExtension;
 #[tauri::command]
 fn list_photos() -> Result<Vec<Photo>, String> {
     let conn=db()?;
-    let mut stmt=conn.prepare("SELECT p.id,p.path,p.rating,p.tags,COUNT(cp.collection_id), COALESCE(GROUP_CONCAT(cp.collection_id),''),p.flag_status,p.color_label,p.missing,p.title FROM photos p LEFT JOIN collection_photos cp ON cp.photo_id=p.id GROUP BY p.id ORDER BY p.path").map_err(|e|e.to_string())?;
-    let rows=stmt.query_map([],|r| Ok(Photo{title:r.get(9)?,missing:r.get(8)?,flag_status:r.get(6)?,color_label:r.get(7)?,id:r.get(0)?,path:r.get(1)?,rating:r.get(2)?,tags:r.get(3)?,collection_count:r.get(4)?,collection_ids:{ let ids:String=r.get(5)?; ids.split(',').filter_map(|v|v.parse::<i64>().ok()).collect() }})).map_err(|e|e.to_string())?;
+    let mut stmt=conn.prepare("SELECT p.id,p.path,p.rating,p.tags,COUNT(cp.collection_id), COALESCE(GROUP_CONCAT(cp.collection_id),''),p.flag_status,p.color_label,p.missing,p.title,COALESCE(p.taken,'') FROM photos p LEFT JOIN collection_photos cp ON cp.photo_id=p.id GROUP BY p.id ORDER BY p.path").map_err(|e|e.to_string())?;
+    let rows=stmt.query_map([],|r| Ok(Photo{taken:r.get(10)?,title:r.get(9)?,missing:r.get(8)?,flag_status:r.get(6)?,color_label:r.get(7)?,id:r.get(0)?,path:r.get(1)?,rating:r.get(2)?,tags:r.get(3)?,collection_count:r.get(4)?,collection_ids:{ let ids:String=r.get(5)?; ids.split(',').filter_map(|v|v.parse::<i64>().ok()).collect() }})).map_err(|e|e.to_string())?;
     let result=rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
     Ok(result)
 }
@@ -310,4 +337,4 @@ fn set_setting(key: String, value: String) -> Result<(), String> {
     db()?.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map_err(|e|e.to_string())?;
     Ok(())
 }
-pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![set_title,photo_exif,maintenance,delete_collection,unassign_collection,preview_folder,add_source,list_sources,remove_source,remove_photos,sync_sources,list_photos,update_photo,add_collection,list_collections,assign_collection,photo_thumbnail,get_setting,set_setting]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
+pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![reveal_photo,set_title,photo_exif,maintenance,delete_collection,unassign_collection,preview_folder,add_source,list_sources,remove_source,remove_photos,sync_sources,list_photos,update_photo,add_collection,list_collections,assign_collection,photo_thumbnail,get_setting,set_setting]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
