@@ -11,7 +11,7 @@
         "title": "Agent P",
         "width": 1200,
         "height": 800,
-        "dragDropEnabled": false
+        "dragDropEnabled": true
       }
     ],
     "withGlobalTauri": true,
