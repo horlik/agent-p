@@ -1,0 +1,9 @@
+<!doctype html><html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent P</title>
+<style>:root{color-scheme:dark}body{font:16px system-ui;background:#232323;color:#ddd;max-width:320px;margin:20vh auto;padding:16px}input,button{font:inherit;width:100%;box-sizing:border-box;padding:10px;margin:4px 0}</style></head><body>
+<h1>Agent P</h1><form id="f"><input id="p" type="password" autocomplete="current-password" placeholder="Jelszó" required><button>Belépés</button></form><p id="m" role="status"></p>
+<script>
+const $=id=>document.getElementById(id);
+async function show(){const r=await fetch('/api/sync',{method:'POST',body:'{}'});if(!r.ok)return;const d=await r.json();$('f').hidden=true;$('m').textContent=`Belépve. ${d.photos.length} kép, ${d.collections.filter(c=>!c.deleted).length} kollekció a felhőben.`}
+$('f').onsubmit=async e=>{e.preventDefault();const r=await fetch('/api/login',{method:'POST',body:JSON.stringify({password:$('p').value})});if(r.ok)show();else $('m').textContent='Hibás jelszó'};
+show();
+</script></body></html>

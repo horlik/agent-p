@@ -1,0 +1,8 @@
+{
+  "name": "agent-p",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "public" },
+  "d1_databases": [{ "binding": "DB", "database_name": "agent-p", "database_id": "IDE-A-D1-AZONOSITO" }],
+  "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "agent-p-photos" }]
+}
