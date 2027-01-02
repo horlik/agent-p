@@ -2,6 +2,7 @@ use rusqlite::{params, Connection};
 use base64::Engine;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+mod cloud;
 use image::ImageDecoder;
 use std::{fs, path::{Path, PathBuf}};
 use walkdir::WalkDir;
@@ -95,6 +96,15 @@ fn db() -> Result<Connection, String> {
           ALTER TABLE photos ADD COLUMN taken TEXT;
           INSERT OR IGNORE INTO schema_migrations(version) VALUES(6);
           PRAGMA user_version=6;
+          COMMIT;").map_err(|e|e.to_string())?;
+    }
+    if version < 7 {
+        conn.execute_batch("BEGIN;
+          ALTER TABLE collections ADD COLUMN uid TEXT;
+          ALTER TABLE collections ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0;
+          CREATE TABLE IF NOT EXISTS uploaded (id TEXT PRIMARY KEY, hash TEXT NOT NULL);
+          INSERT OR IGNORE INTO schema_migrations(version) VALUES(7);
+          PRAGMA user_version=7;
           COMMIT;").map_err(|e|e.to_string())?;
     }
     Ok(conn)
@@ -337,4 +347,4 @@ fn set_setting(key: String, value: String) -> Result<(), String> {
     db()?.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map_err(|e|e.to_string())?;
     Ok(())
 }
-pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![reveal_photo,set_title,photo_exif,maintenance,delete_collection,unassign_collection,preview_folder,add_source,list_sources,remove_source,remove_photos,sync_sources,list_photos,update_photo,add_collection,list_collections,assign_collection,photo_thumbnail,get_setting,set_setting]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
+pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![cloud::cloud_save,cloud::cloud_url,cloud::cloud_collections,cloud::cloud_toggle,cloud::cloud_sync,reveal_photo,set_title,photo_exif,maintenance,delete_collection,unassign_collection,preview_folder,add_source,list_sources,remove_source,remove_photos,sync_sources,list_photos,update_photo,add_collection,list_collections,assign_collection,photo_thumbnail,get_setting,set_setting]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
