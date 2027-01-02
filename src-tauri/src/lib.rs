@@ -107,6 +107,18 @@ fn db() -> Result<Connection, String> {
           PRAGMA user_version=7;
           COMMIT;").map_err(|e|e.to_string())?;
     }
+    if version < 8 {
+        conn.execute_batch("BEGIN;
+          CREATE TABLE edits (id TEXT NOT NULL, field TEXT NOT NULL, t INTEGER NOT NULL, PRIMARY KEY(id,field));
+          CREATE TRIGGER edit_title AFTER UPDATE OF title ON photos WHEN OLD.title IS NOT NEW.title BEGIN INSERT OR REPLACE INTO edits VALUES(NEW.id,'title',CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)); END;
+          CREATE TRIGGER edit_tags AFTER UPDATE OF tags ON photos WHEN OLD.tags IS NOT NEW.tags BEGIN INSERT OR REPLACE INTO edits VALUES(NEW.id,'tags',CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)); END;
+          CREATE TRIGGER edit_rating AFTER UPDATE OF rating ON photos WHEN OLD.rating IS NOT NEW.rating BEGIN INSERT OR REPLACE INTO edits VALUES(NEW.id,'rating',CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)); END;
+          CREATE TRIGGER edit_flag_status AFTER UPDATE OF flag_status ON photos WHEN OLD.flag_status IS NOT NEW.flag_status BEGIN INSERT OR REPLACE INTO edits VALUES(NEW.id,'flag_status',CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)); END;
+          CREATE TRIGGER edit_color_label AFTER UPDATE OF color_label ON photos WHEN OLD.color_label IS NOT NEW.color_label BEGIN INSERT OR REPLACE INTO edits VALUES(NEW.id,'color_label',CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)); END;
+          INSERT OR IGNORE INTO schema_migrations(version) VALUES(8);
+          PRAGMA user_version=8;
+          COMMIT;").map_err(|e|e.to_string())?;
+    }
     Ok(conn)
 }
 fn hash(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }

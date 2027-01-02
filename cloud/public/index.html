@@ -1,9 +1,46 @@
-<!doctype html><html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent P</title>
-<style>:root{color-scheme:dark}body{font:16px system-ui;background:#232323;color:#ddd;max-width:320px;margin:20vh auto;padding:16px}input,button{font:inherit;width:100%;box-sizing:border-box;padding:10px;margin:4px 0}</style></head><body>
-<h1>Agent P</h1><form id="f"><input id="p" type="password" autocomplete="current-password" placeholder="Jelszó" required><button>Belépés</button></form><p id="m" role="status"></p>
+<!doctype html><html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Agent P</title>
+<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icon-180.png"><meta name="theme-color" content="#1d1d1d"><meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+:root{color-scheme:dark;font:15px system-ui,sans-serif;background:#232323;color:#ddd}*{box-sizing:border-box}body{margin:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}[hidden]{display:none!important}
+button,input,select{font:inherit;color:inherit;background:#303030;border:1px solid #444;border-radius:6px;padding:9px 12px;min-height:42px}
+#login{max-width:320px;margin:18vh auto;padding:16px;display:grid;gap:8px}header{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:6px;padding:8px;background:#1d1d1d}header select{flex:1;min-width:150px}header input{flex:2;min-width:150px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:4px;padding:4px}@media(min-width:700px){#grid{grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;padding:8px}}
+.cell{padding:0;border:2px solid transparent;background:#1a1a1a;aspect-ratio:1;position:relative;overflow:hidden}.cell img{width:100%;height:100%;object-fit:contain}.cell span{position:absolute;left:4px;bottom:2px;font-size:12px;color:#e3bd58;text-shadow:0 1px 3px #000}
+[data-c=red]{border-color:#d33}[data-c=yellow]{border-color:#dc2}[data-c=green]{border-color:#3a4}[data-c=blue]{border-color:#38c}[data-c=purple]{border-color:#83c}
+dialog{width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;border:0;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);background:#111;color:#ddd}dialog[open]{display:flex;flex-direction:column}#big{flex:1;min-height:0;width:100%;object-fit:contain;touch-action:pan-y pinch-zoom}.nav{display:flex;justify-content:space-between;gap:8px;padding:8px}p{padding:0 12px;overflow-wrap:anywhere}
+#ed{display:grid;gap:6px;padding:0 8px;max-height:42vh;overflow:auto}.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}#rate button{background:none;border:0;padding:0 5px;font-size:24px;color:#666}#rate button.on{color:#e3bd58}#cols button.on{border-color:#5ab0ff;color:#5ab0ff}
+</style></head><body>
+<form id="login" hidden><h1>Agent P</h1><input id="pw" type="password" autocomplete="current-password" placeholder="Jelszó" required><button>Belépés</button></form>
+<header id="head" hidden><select id="col" aria-label="Kollekció"></select><input id="q" type="search" placeholder="Keresés"><select id="stars" aria-label="Csillag"></select><button id="add" aria-label="Új kollekció">＋</button><button id="drop" aria-label="Kollekció törlése">🗑</button></header>
+<p id="msg" role="status">Betöltés…</p><main id="grid"></main>
+<dialog id="view"><div class="nav"><button id="close">✕ Bezárás</button><span><button id="prev" aria-label="Előző">‹</button> <button id="next" aria-label="Következő">›</button></span></div><img id="big" alt=""><div id="ed"><div class="row"><span id="rate"></span><select id="flag" aria-label="Flag"><option value="none">○</option><option value="picked">⚑</option><option value="rejected">×</option></select><select id="color" aria-label="Szín"><option value="none">Nincs szín</option><option value="red">Piros</option><option value="yellow">Sárga</option><option value="green">Zöld</option><option value="blue">Kék</option><option value="purple">Lila</option></select></div><input id="title" placeholder="Cím"><input id="tags" placeholder="Kulcsszavak, vesszővel"><div class="row" id="cols"></div></div><p id="info" role="status"></p></dialog>
 <script>
-const $=id=>document.getElementById(id);
-async function show(){const r=await fetch('/api/sync',{method:'POST',body:'{}'});if(!r.ok)return;const d=await r.json();$('f').hidden=true;$('m').textContent=`Belépve. ${d.photos.length} kép, ${d.collections.filter(c=>!c.deleted).length} kollekció a felhőben.`}
-$('f').onsubmit=async e=>{e.preventDefault();const r=await fetch('/api/login',{method:'POST',body:JSON.stringify({password:$('p').value})});if(r.ok)show();else $('m').textContent='Hibás jelszó'};
-show();
+const $=id=>document.getElementById(id);let data,shown=[],at=0;
+const el=(t,x)=>{const e=document.createElement(t);if(x!==undefined)e.textContent=x;return e};
+const src=(p,k)=>`/api/photos/${p.id}/${k}`;
+async function load(){try{const r=await fetch('/api/sync',{method:'POST',body:'{}'});if(r.status===401){$('login').hidden=false;$('head').hidden=true;$('msg').textContent='';$('grid').replaceChildren();return}if(!r.ok)throw 0;data=await r.json()}catch{$('msg').textContent='Nem sikerült betölteni. Ellenőrizd a kapcsolatot.';return}
+$('login').hidden=true;$('head').hidden=false;fill();render()}
+function fill(){const keep=$('col').value;$('col').replaceChildren(new Option('Összes fotó',''),...data.collections.filter(c=>!c.deleted).sort((a,b)=>a.name.localeCompare(b.name,'hu')).map(c=>new Option(c.name,c.uid)));$('col').value=keep;if($('col').selectedIndex<0)$('col').value=''}
+function render(){const c=$('col').value,q=$('q').value.toLocaleLowerCase('hu'),n=+$('stars').value,ids=new Set(data.members.filter(m=>m.present&&m.collection_uid===c).map(m=>m.photo_id));
+shown=data.photos.filter(p=>(!c||ids.has(p.id))&&p.rating>=n&&`${p.title} ${p.name} ${p.tags}`.toLocaleLowerCase('hu').includes(q)).sort((a,b)=>b.taken.localeCompare(a.taken)||a.name.localeCompare(b.name,'hu',{numeric:true}));
+$('msg').textContent=shown.length?'':'Nincs megjeleníthető kép.';
+$('grid').replaceChildren(...shown.map((p,i)=>{const b=el('button'),img=el('img');b.className='cell';b.dataset.c=p.color_label;img.loading='lazy';img.src=src(p,'thumb');img.alt=p.title||p.name;b.append(img,el('span','★'.repeat(p.rating)+(p.flag_status==='picked'?' ⚑':p.flag_status==='rejected'?' ×':'')));b.onclick=()=>open(i);return b}))}
+async function send(body){try{const r=await fetch('/api/sync',{method:'POST',body:JSON.stringify(body)});if(r.status===401){$('view').close();load();return false}if(!r.ok)throw 0;data=await r.json();const id=shown[at]?.id;fill();render();if($('view').open){const p=data.photos.find(x=>x.id===id);const i=shown.findIndex(x=>x.id===id);if(i>=0)at=i;else if(p){shown.splice(at,0,p)}open(at)}return true}catch{$('info').textContent=$('msg').textContent='A mentés nem sikerült.';return false}}
+const change=(f,v)=>send({photos:[{id:shown[at].id,[f]:v,[f+'_t']:Date.now()}]});
+const member=(uid,on)=>send({members:[{collection_uid:uid,photo_id:shown[at].id,present:on?1:0,present_t:Date.now()}]});
+function editor(p){$('rate').replaceChildren(...[1,2,3,4,5].map(n=>{const b=el('button','★');b.className=n<=p.rating?'on':'';b.setAttribute('aria-label',n+' csillag');b.onclick=()=>change('rating',p.rating===n?0:n);return b}));
+$('flag').value=p.flag_status;$('color').value=p.color_label;$('title').value=p.title;$('tags').value=p.tags;
+$('cols').replaceChildren(...data.collections.filter(c=>!c.deleted).map(c=>{const on=data.members.some(m=>m.present&&m.collection_uid===c.uid&&m.photo_id===p.id),b=el('button',(on?'✓ ':'')+c.name);b.className=on?'on':'';b.setAttribute('aria-pressed',on);b.onclick=()=>member(c.uid,!on);return b}))}
+function open(i){if(!shown[i])return;at=i;const p=shown[i];editor(p);$('big').src=src(p,'preview');$('big').alt=p.title||p.name;$('info').textContent=[p.name,p.taken].filter(Boolean).join(' • ');if(!$('view').open)$('view').showModal()}
+$('login').onsubmit=async e=>{e.preventDefault();const r=await fetch('/api/login',{method:'POST',body:JSON.stringify({password:$('pw').value})}).catch(()=>null);if(r?.ok){$('pw').value='';load()}else $('msg').textContent=r?'Hibás jelszó':'Nincs kapcsolat'};
+for(let i=0;i<6;i++)$('stars').add(new Option(i?`★ ${i}+`:'Minden ★',i));
+for(const id of['col','q','stars'])$(id).oninput=render;
+$('close').onclick=()=>$('view').close();$('prev').onclick=()=>open(at-1);$('next').onclick=()=>open(at+1);
+document.addEventListener('keydown',e=>{if(!/INPUT|SELECT/.test(e.target.tagName)&&$('view').open&&e.key==='ArrowLeft')open(at-1);if(!/INPUT|SELECT/.test(e.target.tagName)&&$('view').open&&e.key==='ArrowRight')open(at+1)});
+let x=null;$('big').onpointerdown=e=>x=e.isPrimary?e.clientX:null;$('big').onpointerup=e=>{if(x!==null&&Math.abs(e.clientX-x)>60)open(at+(e.clientX<x?1:-1));x=null};
+if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js');
+$('title').onchange=e=>change('title',e.target.value.trim());$('tags').onchange=e=>change('tags',e.target.value.trim());$('flag').onchange=e=>change('flag_status',e.target.value);$('color').onchange=e=>change('color_label',e.target.value);
+$('add').onclick=async()=>{const name=prompt('Az új kollekció neve')?.trim();if(!name)return;const uid=crypto.randomUUID().replaceAll('-',''),t=Date.now();if(await send({collections:[{uid,name,name_t:t,deleted:0,deleted_t:t}]})){$('col').value='';render();$('msg').textContent='Létrehozva. Nyiss meg egy képet, és jelöld be a kollekciót.'}};
+$('drop').onclick=async()=>{const uid=$('col').value,o=$('col').selectedOptions[0];if(!uid){$('msg').textContent='Előbb válaszd ki a törlendő kollekciót.';return}if(!confirm(`„${o.text}” törlése? A következő szinkron az asztali programból is törli. A képek megmaradnak.`))return;if(await send({collections:[{uid,deleted:1,deleted_t:Date.now()}]})){$('col').value='';fill();render()}};
+load();
 </script></body></html>
