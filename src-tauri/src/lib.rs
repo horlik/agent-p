@@ -119,6 +119,13 @@ fn db() -> Result<Connection, String> {
           PRAGMA user_version=8;
           COMMIT;").map_err(|e|e.to_string())?;
     }
+    if version < 9 {
+        conn.execute_batch("BEGIN;
+          ALTER TABLE collection_photos ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+          INSERT OR IGNORE INTO schema_migrations(version) VALUES(9);
+          PRAGMA user_version=9;
+          COMMIT;").map_err(|e|e.to_string())?;
+    }
     Ok(conn)
 }
 fn hash(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
@@ -322,6 +329,22 @@ fn progress(app: &tauri::AppHandle, label: &str, done: usize, total: usize) {
     use tauri::Emitter;
     let _ = app.emit("progress", (label, done, total));
 }
+#[tauri::command]
+fn collection_orders() -> Result<Vec<(i64, String)>, String> {
+    let conn = db()?;
+    let mut s = conn.prepare("SELECT collection_id,photo_id FROM collection_photos WHERE position>0 ORDER BY collection_id,position").map_err(err)?;
+    let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+    Ok(v)
+}
+#[tauri::command(async)]
+fn set_order(collection_id: i64, photo_ids: Vec<String>) -> Result<(), String> {
+    let mut conn = db()?;
+    let tx = conn.transaction().map_err(err)?;
+    for (i, id) in photo_ids.iter().enumerate() {
+        tx.execute("UPDATE collection_photos SET position=?1 WHERE collection_id=?2 AND photo_id=?3", params![i as i64 + 1, collection_id, id]).map_err(err)?;
+    }
+    tx.commit().map_err(err)
+}
 use rusqlite::OptionalExtension;
 #[tauri::command]
 fn list_photos() -> Result<Vec<Photo>, String> {
@@ -370,4 +393,4 @@ fn set_setting(key: String, value: String) -> Result<(), String> {
     db()?.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map_err(|e|e.to_string())?;
     Ok(())
 }
-pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![cloud::cloud_save,cloud::cloud_url,cloud::cloud_collections,cloud::cloud_toggle,cloud::cloud_sync,reveal_photo,set_title,photo_exif,maintenance,delete_collection,unassign_collection,preview_folder,add_source,list_sources,remove_source,remove_photos,sync_sources,list_photos,update_photo,add_collection,list_collections,assign_collection,photo_thumbnail,get_setting,set_setting]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
+pub fn run(){ tauri::Builder::default().invoke_handler(tauri::generate_handler![collection_orders,set_order,cloud::cloud_save,cloud::cloud_url,cloud::cloud_collections,cloud::cloud_toggle,cloud::cloud_sync,reveal_photo,set_title,photo_exif,maintenance,delete_collection,unassign_collection,preview_folder,add_source,list_sources,remove_source,remove_photos,sync_sources,list_photos,update_photo,add_collection,list_collections,assign_collection,photo_thumbnail,get_setting,set_setting]).run(tauri::generate_context!()).expect("Agent P startup failed"); }
