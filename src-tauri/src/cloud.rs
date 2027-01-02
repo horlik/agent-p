@@ -1,5 +1,5 @@
 // Kétirányú felhőszinkron. A felhőben csak a ☁ jelű kollekciók képei vannak.
-use crate::{app_dir, db, err, export_json, list_photos};
+use crate::{app_dir, db, err, export_json, list_photos, progress};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, fs, time::{SystemTime, UNIX_EPOCH}};
@@ -54,7 +54,8 @@ fn local_photos() -> Result<HashMap<String, Value>, String> {
 
 // Háromutas egyeztetés: az utoljára szinkronizált állapothoz (alap) képest dől el, melyik oldal változott.
 #[tauri::command(async)]
-pub fn cloud_sync() -> Result<String, String> {
+pub fn cloud_sync(app: tauri::AppHandle) -> Result<String, String> {
+    progress(&app, "Kapcsolódás a felhőhöz", 0, 0);
     let conn = db()?;
     let base_url = setting(&conn, "cloud_url")?;
     let auth = format!("Bearer {}", setting(&conn, "cloud_token")?);
@@ -138,7 +139,8 @@ pub fn cloud_sync() -> Result<String, String> {
     let uploaded: HashMap<String, String> = pairs::<String, String>(&conn, "SELECT id,hash FROM uploaded")?.into_iter().collect();
     let (mut sent, mut removed, mut errors) = (0, 0, vec![]);
     let (mut rows, mut saved) = (vec![], serde_json::Map::new());
-    for id in &wanted {
+    for (i, id) in wanted.iter().enumerate() {
+        progress(&app, "Feltöltés", i + 1, wanted.len());
         let Some(p) = local.get(*id) else { continue };
         let hash = hashes.get(*id).cloned().unwrap_or_default();
         if !online.contains_key(*id) || uploaded.get(*id) != Some(&hash) {
@@ -171,6 +173,7 @@ pub fn cloud_sync() -> Result<String, String> {
         rows.push(row);
         saved.insert(id.to_string(), Value::Object(keep));
     }
+    progress(&app, "Adatok mentése a felhőbe", 0, 0);
     for id in online.keys().filter(|id| !wanted.contains(id.as_str())) {
         ureq::delete(&format!("{}/api/photos/{}", base_url, id)).set("Authorization", &auth).call().map_err(err)?;
         conn.execute("DELETE FROM uploaded WHERE id=?1", [id]).map_err(err)?;

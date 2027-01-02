@@ -198,17 +198,23 @@ fn remove_source(folder: String) -> Result<(), String> {
     export_json()
 }
 #[tauri::command(async)]
-fn sync_sources() -> Result<ScanResult, String> {
+fn sync_sources(app: tauri::AppHandle) -> Result<ScanResult, String> {
     let conn = db()?;
     let previews = app_dir()?.join("previews");
     fs::create_dir_all(&previews).map_err(err)?;
     let mut result = ScanResult { added:0, updated:0, unchanged:0, missing:0, errors:vec![] };
+    let mut jobs = vec![];
+    progress(&app, "Mappák átnézése", 0, 0);
     for (folder, excluded, min_px) in sources()? {
         let root = PathBuf::from(&folder);
         if !root.is_dir() { result.errors.push(format!("Nem elérhető: {}", folder)); continue; }
         let excluded: Vec<String> = excluded.lines().map(String::from).collect();
-        for path in images(&root, &excluded)? {
-            let path = path.as_path();
+        jobs.extend(images(&root, &excluded)?.into_iter().map(|p| (p, min_px)));
+    }
+    let total = jobs.len();
+    for (i, (path, min_px)) in jobs.iter().enumerate() {
+            progress(&app, "Beolvasás", i + 1, total);
+            let (path, min_px) = (path.as_path(), *min_px);
             let process = (|| -> Result<(), String> {
                 let name = path.to_string_lossy().to_string();
                 if conn.query_row("SELECT 1 FROM ignored WHERE path=?1", [&name], |_| Ok(())).optional().map_err(err)?.is_some() { return Ok(()); }
@@ -233,8 +239,8 @@ fn sync_sources() -> Result<ScanResult, String> {
             Ok(())
             })();
             if let Err(e) = process { result.errors.push(format!("{}: {}", path.display(), e)); }
-        }
     }
+    progress(&app, "Ellenőrzés", 0, 0);
     for photo in list_photos()? {
         let gone = !Path::new(&photo.path).is_file();
         if gone { result.missing += 1; }
@@ -310,6 +316,11 @@ fn reveal_photo(id: String) -> Result<(), String> {
     #[cfg(not(windows))]
     let _ = path;
     Ok(())
+}
+// A felület folyamatjelzőjének; total == 0: ismeretlen hosszúságú lépés
+fn progress(app: &tauri::AppHandle, label: &str, done: usize, total: usize) {
+    use tauri::Emitter;
+    let _ = app.emit("progress", (label, done, total));
 }
 use rusqlite::OptionalExtension;
 #[tauri::command]
